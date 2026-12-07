@@ -12,6 +12,9 @@ from numpy import float32 as float32c
 from numpy import complex64 as complex64c
 from numpy import int32 as int32c
 
+# from cupyx.scipy.fft import rfftn,irfftn
+# from cupyx.scipy.fftpack import get_fft_plan
+
 def hermitiancheck(a,nkz0):
 
     highcheck = np.amax(np.abs(a[:,:,:,nkz0//2:]))
@@ -37,12 +40,17 @@ class RHS:
             bout,vout = self.convolutions(binput,vinput)
             vout = self.removediv(vout)
 
-        if diss:
+        if diss and self.solvetype != "imex3":
 
             bout -= self.etab * self.kmags**(2*self.hyper) * binput
             vout -= self.vnu * self.kmags**(2*self.hyper) * vinput
 
         mhc = self.helicitycorrection(binput,vinput)
+
+        if self.forcetype != "null" and self.solvetype == "explicit":
+
+            bout += self.bforcing
+            vout += self.vforcing
 
         # if self.itime % (2*self.irecord) == 0:
 
@@ -60,31 +68,46 @@ class RHS:
 
         # For reference, linear evolution of the Hall MHD system prescribed from Mahajan 2021, etc.
 
-        bout = cp.zeros_like(self.b1)
-        vout = cp.zeros_like(self.v1)
+        self.blinearsolveoutput = cp.zeros_like(self.b1)
+        self.vlinearsolveoutput = cp.zeros_like(self.v1)
+
+        self.blinearsolveoutput = cp.zeros_like(self.b1)
+        self.vlinearsolveoutput = cp.zeros_like(self.v1)
         
-        bout[0,:,:,:] = (1j * vinput[0,:,:,:] + self.kygrid[None,:,None]*binput[2,:,:,:] - self.kzgrid[None,None,:]*binput[1,:,:,:])
-        bout[1,:,:,:] = (1j * vinput[1,:,:,:] + self.kzgrid[None,None,:]*binput[0,:,:,:] - self.kxgrid[:,None,None]*binput[2,:,:,:])
-        bout[2,:,:,:] = (1j * vinput[2,:,:,:] + self.kxgrid[:,None,None]*binput[1,:,:,:] - self.kygrid[None,:,None]*binput[0,:,:,:])
-        bout *= self.kzgrid[None,None,None,:]
+        self.blinearsolveoutput[0,:,:,:] = (1j * vinput[0,:,:,:] + self.kygrid[None,:,None]*binput[2,:,:,:] - self.kzgrid[None,None,:]*binput[1,:,:,:])
+        self.blinearsolveoutput[1,:,:,:] = (1j * vinput[1,:,:,:] + self.kzgrid[None,None,:]*binput[0,:,:,:] - self.kxgrid[:,None,None]*binput[2,:,:,:])
+        self.blinearsolveoutput[2,:,:,:] = (1j * vinput[2,:,:,:] + self.kxgrid[:,None,None]*binput[1,:,:,:] - self.kygrid[None,:,None]*binput[0,:,:,:])
+        self.blinearsolveoutput *= self.kzgrid[None,None,None,:]
 
-        vout[0,:,:,:] = 1j * self.kzgrid[None,None,:] * binput[0,:,:,:] #- 1j * binput[2,:,:,:] * self.kxgrid[:,None,None]
-        vout[1,:,:,:] = 1j * self.kzgrid[None,None,:] * binput[1,:,:,:] #- 1j * binput[2,:,:,:] * self.kygrid[None,:,None]
-        vout[2,:,:,:] = 1j * self.kzgrid[None,None,:] * binput[2,:,:,:] #- 1j * binput[2,:,:,:] * self.kzgrid[None,None,:]
+        self.vlinearsolveoutput[0,:,:,:] = 1j * self.kzgrid[None,None,:] * binput[0,:,:,:] #- 1j * binput[2,:,:,:] * self.kxgrid[:,None,None]
+        self.vlinearsolveoutput[1,:,:,:] = 1j * self.kzgrid[None,None,:] * binput[1,:,:,:] #- 1j * binput[2,:,:,:] * self.kygrid[None,:,None]
+        self.vlinearsolveoutput[2,:,:,:] = 1j * self.kzgrid[None,None,:] * binput[2,:,:,:] #- 1j * binput[2,:,:,:] * self.kzgrid[None,None,:]
 
-        return(bout,vout)
+        if self.solvetype == "imex3":
 
-    def unpack(self,array,newarray):
+            self.blinearsolveoutput += self.bforcing - self.etab * self.kmags**(2*self.hyper) * binput
+            self.vlinearsolveoutput += self.vforcing - self.vnu * self.kmags**(2*self.hyper) * vinput
 
-        newarray = cp.zeros_like(array)
+        return(self.blinearsolveoutput,self.vlinearsolveoutput)
 
-        newarray[:,:self.nkx0//2,:self.nky0//2,:self.nky0,:self.nkz0//2] = array[:,:self.nkx0//2,:self.nky0//2,:self.nky0,:self.nkz0//2]
-        newarray[:,:self.nkx0//2,self.nky0+1:,:self.nkz0//2] = array[:,:self.nkx0//2,self.nky0+1:,:self.nkz0//2]
-        newarray[:,self.nkx0+1:,:self.nky0//2,:self.nkz0//2] = array[:,self.nkx0+1:,:self.nky0//2,:self.nkz0//2]
-        newarray[:,self.nkx0+1:,self.nky0+1:,:self.nkz0//2] = array[:,self.nkx0+1:,self.nky0+1:,:self.nkz0//2]
+    def zeropad(self,inputarr,padded_input):
 
+        padded_input[:self.nkx0//2,:self.nky0//2,:self.nkz0//2] = inputarr[:self.nkx0//2,:self.nky0//2,:self.nkz0//2]
+        padded_input[:self.nkx0//2,self.nky0+1:,:self.nkz0//2] = inputarr[:self.nkx0//2,self.nky0//2+1:,:self.nkz0//2]
+        padded_input[self.nkx0+1:,:self.nky0//2,:self.nkz0//2] = inputarr[self.nkx0//2+1:,:self.nky0//2,:self.nkz0//2]
+        padded_input[self.nkx0+1:,self.nky0+1:,:self.nkz0//2] = inputarr[self.nkx0//2+1:,self.nky0//2+1:,:self.nkz0//2]
 
-        return(dearray)
+        return(padded_input)
+
+    def unpack(self,padded_result,result):    
+
+        result = cp.zeros_like(self.pcurleig)
+        result[:self.nkx0//2,:self.nky0//2,:self.nkz0//2] = padded_result[:self.nkx0//2,:self.nky0//2,:self.nkz0//2]
+        result[:self.nkx0//2,self.nky0//2+1:,:self.nkz0//2] = padded_result[:self.nkx0//2,self.nky0+1:,:self.nkz0//2]
+        result[self.nkx0//2+1:,:self.nky0//2,:self.nkz0//2] = padded_result[self.nkx0+1:,:self.nky0//2,:self.nkz0//2]
+        result[self.nkx0//2+1:,self.nky0//2+1:,:self.nkz0//2] = padded_result[self.nkx0+1:,self.nky0+1:,:self.nkz0//2]
+
+        return(result)    
 
     def convolutions(self,binput,vinput,bout=0,vout=0):
 
@@ -156,8 +179,6 @@ class RHS:
         
         # if self.itime % (2* self.irecord) == 0 :
         #     hermitiancheck(bout,self.nkz0)
-
-
 
         # bout = self.dealias(bout)
         # vout = self.dealias(vout)
@@ -257,7 +278,7 @@ class RHS:
 
         return(cp.exp(1j*cp.pi*2*cp.random.rand(self.nx0_big,self.ny0_big,self.nz0_big//2 + 1)).astype(self.ctype))
     
-    def force(self,dt):
+    def force(self,inplace=False,):
 
         if self.forcetype == "hallwave":
 
@@ -289,8 +310,13 @@ class RHS:
 
         elif self.forcetype == "threewave" or self.forcetype == "null":
 
-            self.b1 += dt * self.bforcing
-            self.v1 += dt * self.vforcing
+            if inplace == True:
+                self.b1 += self.dt * self.bforcing
+                self.v1 += self.dt * self.vforcing
+                return(None)
+            else:
+
+                return()
 
         return(None)
         
@@ -575,12 +601,23 @@ class DIAGS:
                 
         return(None)
 
+    def curl_decomposition(self,decompfieldb,decompfieldv):
+
+        self.bplus = cp.sum(cp.conj(self.pcurleig)*decompfieldb,axis=0)
+        self.vplus = cp.sum(cp.conj(self.pcurleig)*decompfieldv,axis=0)
+        self.bminus = cp.sum(self.pcurleig*decompfieldb,axis=0)
+        self.vminus = cp.sum(self.pcurleig*decompfieldv,axis=0)
+
+        return None
+
 class TimeSteps(RHS,DIAGS):
 
     def __init__(self):
 
         return(None)
 
+    
+        
     def orthogonaladvance(self,decompfieldb,decompfieldv,coefficients):
 
         """
@@ -590,31 +627,28 @@ class TimeSteps(RHS,DIAGS):
         """
 
         # Decompose the nonlinear terms into curl eigenstates
-        bplus = cp.sum(cp.conj(self.pcurleig)*decompfieldb,axis=0)
-        vplus = cp.sum(cp.conj(self.pcurleig)*decompfieldv,axis=0)
-        bminus = cp.sum(self.pcurleig*decompfieldb,axis=0)
-        vminus = cp.sum(self.pcurleig*decompfieldv,axis=0)
+        self.curl_decomposition(decompfieldb,decompfieldv)
 
         # Positive helicity whistler
-        lwk = (self.alphaleftwhist * bplus + vplus)/cp.sqrt(self.alphaleftwhist**2 + 1)
+        lwk = (self.alphaleftwhist * self.bplus + self.vplus)/cp.sqrt(self.alphaleftwhist**2 + 1)
         lwk *= coefficients[:,:,:,0]
         self.b1 += self.pcurleig * lwk * self.alphaleftwhist /cp.sqrt(self.alphaleftwhist**2 + 1)
         self.v1 += self.pcurleig * lwk /cp.sqrt(self.alphaleftwhist**2 + 1)
 
         # Positive helicity cyclotron
-        lwk = (-1/self.alphaleftwhist * bplus + vplus)/cp.sqrt((1/self.alphaleftwhist)**2 + 1)
+        lwk = (-1/self.alphaleftwhist * self.bplus + self.vplus)/cp.sqrt((1/self.alphaleftwhist)**2 + 1)
         lwk *= coefficients[:,:,:,1]
         self.b1 -= self.pcurleig * lwk / cp.sqrt(self.alphaleftwhist**2 + 1)
         self.v1 += self.pcurleig * lwk * self.alphaleftwhist / cp.sqrt(self.alphaleftwhist**2 + 1)
 
         # Negative helicity whistler
-        lwk = (-self.alphaleftwhist * bminus + vminus)/cp.sqrt(self.alphaleftwhist**2 + 1)
+        lwk = (-self.alphaleftwhist * self.bminus + self.vminus)/cp.sqrt(self.alphaleftwhist**2 + 1)
         lwk *= coefficients[:,:,:,2]
         self.b1 -= self.alphaleftwhist * cp.conj(self.pcurleig) * lwk / cp.sqrt(self.alphaleftwhist**2 + 1)
         self.v1 += cp.conj(self.pcurleig) * lwk / cp.sqrt(self.alphaleftwhist**2 + 1)
 
         # Negative helicity cyclotron
-        lwk = (1/self.alphaleftwhist * bminus + vminus)/cp.sqrt((1/self.alphaleftwhist)**2 + 1)
+        lwk = (1/self.alphaleftwhist * self.bminus + self.vminus)/cp.sqrt((1/self.alphaleftwhist)**2 + 1)
         lwk *= coefficients[:,:,:,3]
         self.b1 += cp.conj(self.pcurleig) * lwk /cp.sqrt(self.alphaleftwhist**2 + 1)
         self.v1 += cp.conj(self.pcurleig) * self.alphaleftwhist * lwk / cp.sqrt(self.alphaleftwhist**2 + 1)
@@ -698,10 +732,7 @@ class TimeSteps(RHS,DIAGS):
             # File output
             if self.irecord > 0 and (self.itime - self.itime_start) % self.irecord== 0:
 
-                self.bplus = cp.sum(cp.conj(self.pcurleig)*self.b1,axis=0)
-                self.vplus = cp.sum(cp.conj(self.pcurleig)*self.v1,axis=0)
-                self.bminus = cp.sum(self.pcurleig*self.b1,axis=0)
-                self.vminus = cp.sum(self.pcurleig*self.v1,axis=0)
+                self.curl_decomposition(self.b1,self.v1)
 
                 self.writefile()
 
@@ -753,15 +784,109 @@ class TimeSteps(RHS,DIAGS):
 
         return(None)
 
-    def explicit(self,records=200,order=1):
+    def classicrk4(self):
+
+        self.b2 = self.b1.copy()
+        self.v2 = self.v1.copy()
+
+        self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.b2,self.v2)
+        self.b2 = self.b1 + self.dt/2 * self.brhs1
+        self.v2 = self.v1 + self.dt/2 * self.vrhs1
+
+        self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.b2,self.v2)
+        self.b2 = self.b1 + self.dt/2 * self.brhs2
+        self.v2 = self.v1 + self.dt/2 * self.vrhs2
+
+        self.brhs3,self.vrhs3,mhc3 = self.hallrhs(self.b2,self.v2)
+        self.b2 = self.b1 + self.dt * self.brhs3
+        self.v2 = self.v1 + self.dt * self.vrhs3
+
+        self.brhs4,self.vrhs4,mhc4 = self.hallrhs(self.b2,self.v2)
+
+        self.b1 += self.dt/6 * (self.brhs1 + self.brhs4 + 2*(self.brhs2 + self.brhs3))
+        self.v1 += self.dt/6 * (self.vrhs1 + self.vrhs4 + 2*(self.vrhs2 + self.vrhs3))
+        self.mhelcorr += self.dt/6 * (mhc1 + mhc4 + 2 * (mhc2 + mhc3)) 
+
+        return(None)
+
+    def ralstonrk2(self):
+
+        """RK2 method developed by Ralston to minimize error"""
+
+        self.b2 = self.b1.copy()
+        self.v2 = self.v1.copy()
+        # First RHS evaluation
+        self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.b2,self.v2)
+                
+        self.b2 = self.b1 + 2/3 * self.dt * self.brhs1
+        self.v2 = self.v1 + 2/3 * self.dt * self.vrhs1 
+
+        self.b1 += 1/4 * self.dt * self.brhs1
+        self.v1 += 1/4 * self.dt * self.vrhs1
+                
+        # Second RHS evaluation at intermediate state
+        self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.b2,self.v2)
+                
+        # Final update: y_{n+1} = y_n + dt*(1/4*k1 + 3/4*k2)
+        self.b1 += 3/4 * self.dt * self.brhs2 
+        self.v1 += 3/4 * self.dt * self.vrhs2 
+        self.mhelcorr += (1/4 * self.dt * mhc1 + 3/4 * self.dt * mhc2)
+
+        return(None)
+
+    def dormandprince5(self):
+
+        """5th order stability region Dormand Prince scheme https://doi.org/10.1016/0771-050X(80)90013-3"""
+
+        self.b2 = self.b1.copy()
+        self.v2 = self.v1.copy()
+
+        self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.b1,self.v1)
+
+        self.b2 = self.b1 + self.dt * 2/9 * self.brhs1
+        self.v2 = self.v1 + self.dt * 2/9 * self.vrhs1
+                
+        self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.b2,self.v2)
+
+        self.b2 = self.b1 + self.dt * (1/12 * self.brhs1 + 1/4 * self.brhs2)
+        self.v2 = self.v1 + self.dt * (1/12 * self.vrhs1 + 1/4 * self.vrhs2)
+
+        self.brhs3,self.vrhs3,mhc3 = self.hallrhs(self.b2,self.v2)
+
+        self.b2 = self.b1 + self.dt * (55/324 * self.brhs1 - 25/108 * self.brhs2 + 50/81 * self.brhs3)
+        self.v2 = self.v1 + self.dt * (55/324 * self.vrhs1 - 25/108 * self.vrhs2 + 50/81 * self.vrhs3)
+
+        self.brhs4,self.vrhs4,mhc4 = self.hallrhs(self.b2,self.v2)
+
+        self.b2 = self.b1 + self.dt * (83/330 * self.brhs1 - 13/22 * self.brhs2 + 61/66 * self.brhs3 + 9/110 * self.brhs4)
+        self.v2 = self.v1 + self.dt * (83/330 * self.vrhs1 - 13/22 * self.vrhs2 + 61/66 * self.vrhs3 + 9/110 * self.vrhs4)
+
+        self.brhs5,self.vrhs5,mhc5 = self.hallrhs(self.b2,self.v2)
+
+        self.b2 = self.b1 + self.dt * (-19/28 * self.brhs1 + 9/4 * self.brhs2 + 1/7 * self.brhs3 + -27/7 * self.brhs4 + 22/7 * self.brhs5)
+        self.v2 = self.v1 + self.dt * (-19/28 * self.vrhs1 + 9/4 * self.vrhs2 + 1/7 * self.vrhs3 + -27/7 * self.vrhs4 + 22/7 * self.vrhs5)
+
+        self.brhs6,self.vrhs6,mhc6 = self.hallrhs(self.b2,self.v2)
+
+        self.b1 += (19/200 * self.brhs1 + 3/5 * self.brhs3 - 243/400 * self.brhs4 + 33/40 * self.brhs5 + 7/80  * self.brhs6) * self.dt
+        self.v1 += (19/200 * self.vrhs1 + 3/5 * self.vrhs3 - 243/400 * self.vrhs4 + 33/40 * self.vrhs5 + 7/80  * self.vrhs6) * self.dt 
+        self.mhelcorr += (19/200 * mhc1 + 3/5 * mhc3 -243/400 * mhc4 + 33/40 * mhc5 + 7/80 * mhc6) * self.dt
+        
+        return(None)
+        
+    def timeloop(self,solvetype,records=200,order=1):
 
         """Library of explicit schemes I've used for benchmarking"""
 
         self.startruntime = time.time()
         self.runtime = 0
 
+        self.solvetype = solvetype
+
         # Add guide field to do linear and nonlinear calculation at once
-        self.b1[2,0,0,0] = 1.0
+
+        if solvetype != "imex3":
+            self.b1[2,0,0,0] = 1.0
 
         while self.itime < self.iterations and self.runtime < self.maxwallclock:
 
@@ -771,158 +896,58 @@ class TimeSteps(RHS,DIAGS):
             
             if self.irecord > 0 and (self.itime - self.itime_start) % self.irecord== 0 :
 
-                self.bplus = cp.sum(cp.conj(self.pcurleig)*self.b1,axis=0)
-                self.vplus = cp.sum(cp.conj(self.pcurleig)*self.v1,axis=0)
-                self.bminus = cp.sum(self.pcurleig*self.b1,axis=0)
-                self.vminus = cp.sum(self.pcurleig*self.v1,axis=0)
+                self.curl_decomposition(self.b1,self.v1)
 
                 self.writefile()
 
-            if order == 2: # Ralston RK2 
+            if solvetype == "gauss2split":
 
-                self.b2 = self.b1.copy()
-                self.v2 = self.v1.copy()
-                # First RHS evaluation
-                self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.b2,self.v2)
-                
-                self.b2 = self.b1 + 2/3 * self.dt * self.brhs1
-                self.v2 = self.v1 + 2/3 * self.dt * self.vrhs1 
+                self.b1 += self.dt/2 * self.bforcing
+                self.v1 += self.dt/2 * self.vforcing
+                self.b1 *= cp.exp(-self.etab * self.kmags**(2*self.hyper) * self.dt/2)
+                self.v1 *= cp.exp(-self.vnu * self.kmags**(2*self.hyper) * self.dt/2)
+                self.dissgauss2()
+                self.b1 *= cp.exp(-self.etab * self.kmags**(2*self.hyper) * self.dt/2)
+                self.v1 *= cp.exp(-self.vnu * self.kmags**(2*self.hyper) * self.dt/2)
+                self.b1 += self.dt/2 * self.bforcing
+                self.v1 += self.dt/2 * self.vforcing
 
-                self.b1 += 1/4 * self.dt * self.brhs1
-                self.v1 += 1/4 * self.dt * self.vrhs1
-                
-                # Second RHS evaluation at intermediate state
-                self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.b2,self.v2)
-                
-                # Final update: y_{n+1} = y_n + dt*(1/4*k1 + 3/4*k2)
-                self.b1 += 3/4 * self.dt * self.brhs2 
-                self.v1 += 3/4 * self.dt * self.vrhs2 
-                self.mhelcorr += (1/4 * self.dt * mhc1 + 3/4 * self.dt * mhc2)
+            elif solvetype == "explicit":
 
-            if order == 1: # Euler's method
+                if order == 2: # Ralston RK2 
 
-                self.brhs1,self.vrhs1,mhc = self.hallrhs(self.b1,self.v1)
+                    self.ralstonrk2()
 
-                self.b1 += self.dt * self.brhs1
-                self.v1 += self.dt * self.vrhs1
-                self.mhelcorr += self.dt * mhc
+                if order == 1: # Euler's method
 
-            if order == 4: #Classic RK4
+                    self.brhs1,self.vrhs1,mhc = self.hallrhs(self.b1,self.v1)
 
-                self.b2 = self.b1.copy()
-                self.v2 = self.v1.copy()
+                    self.b1 += self.dt * self.brhs1
+                    self.v1 += self.dt * self.vrhs1
+                    self.mhelcorr += self.dt * mhc
 
-                self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.b2,self.v2)
-                self.b2 = self.b1 + self.dt/2 * self.brhs1
-                self.v2 = self.v1 + self.dt/2 * self.vrhs1
+                if order == 4: #Classic RK4
 
-                self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.b2,self.v2)
-                self.b2 = self.b1 + self.dt/2 * self.brhs2
-                self.v2 = self.v1 + self.dt/2 * self.vrhs2
+                    self.classicrk4()
 
-                self.brhs3,self.vrhs3,mhc3 = self.hallrhs(self.b2,self.v2)
-                self.b2 = self.b1 + self.dt * self.brhs3
-                self.v2 = self.v1 + self.dt * self.vrhs3
+                if order == 5:
 
-                self.brhs4,self.vrhs4,mhc4 = self.hallrhs(self.b2,self.v2)
+                    self.dormandprince5()
 
-                self.b1 += self.dt/6 * (self.brhs1 + self.brhs4 + 2*(self.brhs2 + self.brhs3))
-                self.v1 += self.dt/6 * (self.vrhs1 + self.vrhs4 + 2*(self.vrhs2 + self.vrhs3))
-                self.mhelcorr += self.dt/6 * (mhc1 + mhc4 + 2 * (mhc2 + mhc3)) 
+            elif solvetype == "imex3":
 
-            if order == 5:
-                """5th order stability region Dormand Prince scheme https://doi.org/10.1016/0771-050X(80)90013-3"""
+                self.pareschirusso2004imex3()
 
-                self.b2 = self.b1.copy()
-                self.v2 = self.v1.copy()
+            phase = cp.exp(1j*cp.random.uniform(size=cp.shape(self.bforcing)))
+            self.bforcing *= phase
+            self.vforcing *= phase
 
-                self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.b1,self.v1)
-
-                self.b2 = self.b1 + self.dt * 2/9 * self.brhs1
-                self.v2 = self.v1 + self.dt * 2/9 * self.vrhs1
-                
-                self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.b2,self.v2)
-
-                self.b2 = self.b1 + self.dt * (1/12 * self.brhs1 + 1/4 * self.brhs2)
-                self.v2 = self.v1 + self.dt * (1/12 * self.vrhs1 + 1/4 * self.vrhs2)
-
-                self.brhs3,self.vrhs3,mhc3 = self.hallrhs(self.b2,self.v2)
-
-                self.b2 = self.b1 + self.dt * (55/324 * self.brhs1 - 25/108 * self.brhs2 + 50/81 * self.brhs3)
-                self.v2 = self.v1 + self.dt * (55/324 * self.vrhs1 - 25/108 * self.vrhs2 + 50/81 * self.vrhs3)
-
-                self.brhs4,self.vrhs4,mhc4 = self.hallrhs(self.b2,self.v2)
-
-                self.b2 = self.b1 + self.dt * (83/330 * self.brhs1 - 13/22 * self.brhs2 + 61/66 * self.brhs3 + 9/110 * self.brhs4)
-                self.v2 = self.v1 + self.dt * (83/330 * self.vrhs1 - 13/22 * self.vrhs2 + 61/66 * self.vrhs3 + 9/110 * self.vrhs4)
-
-                self.brhs5,self.vrhs5,mhc5 = self.hallrhs(self.b2,self.v2)
-
-                self.b2 = self.b1 + self.dt * (-19/28 * self.brhs1 + 9/4 * self.brhs2 + 1/7 * self.brhs3 + -27/7 * self.brhs4 + 22/7 * self.brhs5)
-                self.v2 = self.v1 + self.dt * (-19/28 * self.vrhs1 + 9/4 * self.vrhs2 + 1/7 * self.vrhs3 + -27/7 * self.vrhs4 + 22/7 * self.vrhs5)
-
-                self.brhs6,self.vrhs6,mhc6 = self.hallrhs(self.b2,self.v2)
-
-                self.b1 += (19/200 * self.brhs1 + 3/5 * self.brhs3 - 243/400 * self.brhs4 + 33/40 * self.brhs5 + 7/80  * self.brhs6) * self.dt
-                self.v1 += (19/200 * self.vrhs1 + 3/5 * self.vrhs3 - 243/400 * self.vrhs4 + 33/40 * self.vrhs5 + 7/80  * self.vrhs6) * self.dt 
-                self.mhelcorr += (19/200 * mhc1 + 3/5 * mhc3 -243/400 * mhc4 + 33/40 * mhc5 + 7/80 * mhc6) * self.dt
-
-            
-                
             self.itime += 1
             self.time += self.dt
             self.runtime = time.time()-self.startruntime
 
         self.writefile()
         print(self.runtime)
-
-        return(None)
-        a11 = 0.5
-
-        self.b1 *= cp.exp(-self.etab * self.kmags**(2*self.hyper) * self.dt/2)
-        self.v1 *= cp.exp(-self.vnu * self.kmags**(2*self.hyper) * self.dt/2)
-
-        self.b2 = self.b1.copy()
-        self.v2 = self.v1.copy()
-        self.brhs2,self.vrhs2 = self.hallrhs(self.b2,self.v2,diss=False,returnmhc=False)
-            
-        self.brhs1 = self.brhs2.copy()
-        self.vrhs1 = self.vrhs2.copy()
-
-        self.b2 += a11 * self.dt * self.brhs1
-        self.v2 += a11 * self.dt * self.vrhs1
-
-        self.brhs2,self.vrhs2 = self.hallrhs(self.b2,self.v2,diss=False,returnmhc=False)
-
-        linferror = max(cp.amax(cp.abs(self.brhs2-self.brhs1)),cp.amax(cp.abs(self.vrhs2-self.vrhs1)))
-            
-        solveiteration = 0
-
-        while solveiteration < 40 and linferror > 10.0**(-13.0):
-
-            self.brhs1 = cp.copy(self.brhs2)
-            self.vrhs1 = cp.copy(self.vrhs2)
-
-            self.b2 = self.b1 + a11 * self.dt * self.brhs1
-            self.v2 = self.v1 + a11 * self.dt * self.vrhs1
-
-            self.brhs2,self.vrhs2 = self.hallrhs(self.b2,self.v2,diss=False,returnmhc=False)
-                
-            linferror = max(cp.amax(cp.abs(self.brhs2-self.brhs1)),cp.amax(cp.abs(self.vrhs2-self.vrhs1)))
-            solveiteration += 1
-
-        if self.itime % 10 == 0:
-            print("Iterations itime ",self.itime," = ",solveiteration)
-
-        if solveiteration == 40:
-            print("Fixed point solver fail error ",linferror," itime ",self.itime)
-
-        self.b1 += self.dt * self.brhs2
-        self.v1 += self.dt * self.vrhs2
-        self.mhelcorr += self.helicitycorrection(self.b2,self.v2) * self.dt
-
-        self.b1 *= cp.exp(-self.etab * self.kmags**(2*self.hyper) * self.dt/2)
-        self.v1 *= cp.exp(-self.vnu * self.kmags**(2*self.hyper) * self.dt/2)
 
         return(None)
 
@@ -949,12 +974,12 @@ class TimeSteps(RHS,DIAGS):
                 
         solveiteration = 0
 
-        if 10 * cp.amax(cp.abs(self.alphaleftwhist)) < (self.etab+self.vnu)*self.kmax**(2*self.hyper):
-            precb = self.etab * self.kmags**(2*self.hyper)
-            precv = self.vnu * self.kmags**(2*self.hyper)
-        else:
-            precb = 0.0
-            precv = 0.0
+        # if 10 * cp.amax(cp.abs(self.alphaleftwhist)) < (self.etab+self.vnu)*self.kmax**(2*self.hyper):
+        #     precb = self.etab * self.kmags**(2*self.hyper)
+        #     precv = self.vnu * self.kmags**(2*self.hyper)
+        # else:
+        #     precb = 0.0
+        #     precv = 0.0
 
         while solveiteration < 40 and linferror > 10.0**(-13.0):
 
@@ -966,11 +991,11 @@ class TimeSteps(RHS,DIAGS):
 
             self.brhs2,self.vrhs2 = self.hallrhs(self.b2,self.v2,returnmhc=False)
 
-            self.brhs2 += precb * self.brhs1 * self.dt/2
-            self.brhs2 /= 1 + precb * self.dt/2
+            # self.brhs2 += precb * self.brhs1 * self.dt/2
+            # self.brhs2 /= 1 + precb * self.dt/2
 
-            self.vrhs2 += precv * self.vrhs1 * self.dt/2
-            self.vrhs2 /= 1 + precv * self.dt/2
+            # self.vrhs2 += precv * self.vrhs1 * self.dt/2
+            # self.vrhs2 /= 1 + precv * self.dt/2
                     
             linferror = max(cp.amax(cp.abs(self.brhs2-self.brhs1)),cp.amax(cp.abs(self.vrhs2-self.vrhs1)))
             solveiteration += 1
@@ -986,47 +1011,107 @@ class TimeSteps(RHS,DIAGS):
         self.mhelcorr += self.helicitycorrection(self.b2,self.v2) * self.dt
 
         return(None)
-            
-    def gauss2split(self,opt=0):
-        # Splitting method for dissipation, implicit midpoint nonlinear
 
-        self.startruntime = time.time()
-        self.runtime = 0
 
-        # Add guide field to do linear and nonlinear calculation at once                                                                                                                   
-        self.b1[2,0,0,0] = 1.0
+    def linearsolve(self):        
 
-        a11 = 0.5
+        # Solves linear RHS terms for the Pareschi and Russo IMEX scheme below
 
-        while self.itime < self.iterations and self.runtime < self.maxwallclock: 
+        a = 0.24169426078821 
+        
+        self.blinearsolveoutput = cp.zeros_like(self.b1)
+        self.vlinearsolveoutput = cp.zeros_like(self.v1)
 
-            if self.irecord > 0 and ((self.itime - self.itime_start) % self.irecord == 0 or (self.itime < 10000 and self.itime % 250 == 0)) and (self.itime > self.itime_start or self.itime_start == 0):
-                self.bplus = cp.sum(cp.conj(self.pcurleig)*self.b1,axis=0)
-                self.vplus = cp.sum(cp.conj(self.pcurleig)*self.v1,axis=0)
-                self.bminus = cp.sum(self.pcurleig*self.b1,axis=0)
-                self.vminus = cp.sum(self.pcurleig*self.v1,axis=0)
+        self.linearinv = cp.zeros_like(self.b1)
 
-                self.writefile()
-            
-            self.force(self.dt/2)
-            self.dissgauss2()
-            self.force(self.dt/2)
+        self.linearinv[0,:,:,:] = 1 + a * self.dt * self.vnu * self.kmags**(2*self.hyper)        
+        self.linearinv[1,:,:,:] = 1 + a * self.dt * (self.etab*self.kmags**(2*self.hyper)+1j* self.kzgrid[None,None,:]*self.kmags[:,:,:])
+        self.linearinv[2,:,:,:] = 1j * self.kzgrid[None,None,:] * a * self.dt
 
-            self.itime += 1
-            self.time += self.dt
-            self.runtime = time.time()-self.startruntime
+        self.curl_decomposition(self.blinearsolveinput,self.vlinearsolveinput)
 
-        self.writefile()
-        print(self.runtime)
+        self.blinearsolveoutput += self.pcurleig * ( (self.linearinv[0,:,:,:] * self.bplus + self.linearinv[2,:,:,:]*self.vplus) 
+            /(self.linearinv[0,:,:,:]*self.linearinv[1,:,:,:]-self.linearinv[2,:,:,:]**2))
+        self.vlinearsolveoutput += self.pcurleig * ( (self.linearinv[2,:,:,:] * self.bplus + self.linearinv[1,:,:,:]*self.vplus) 
+            /(self.linearinv[0,:,:,:]*self.linearinv[1,:,:,:]-self.linearinv[2,:,:,:]**2))
+        
+        self.blinearsolveoutput += cp.conj(self.pcurleig) * ( (self.linearinv[0,:,:,:] * self.bminus + self.linearinv[2,:,:,:]*self.vminus) 
+            /(self.linearinv[0,:,:,:]*cp.conj(self.linearinv[1,:,:,:])-self.linearinv[2,:,:,:]**2))
+        self.vlinearsolveoutput += cp.conj(self.pcurleig) * ( (self.linearinv[2,:,:,:] * self.bminus + cp.conj(self.linearinv[1,:,:,:])*self.vminus) 
+            /(self.linearinv[0,:,:,:]*cp.conj(self.linearinv[1,:,:,:])-self.linearinv[2,:,:,:]**2))
 
         return(None)
+
+
+    def pareschirusso2004imex3(self):
+
+        # Implement L-stable third order IMEX scheme from Pareschi and Russo 2004 for incompressible Hall MHD
+
+        a = 0.24169426078821
+        b = 0.06042356519705
+        c = 0.12915286960590
+
+        self.blinearsolveinput = self.b1.copy() + a * self.dt * self.bforcing
+        self.vlinearsolveinput = self.v1.copy() + a * self.dt * self.vforcing
+
+        self.linearsolve()
+
+        self.bU1 = self.blinearsolveoutput.copy()
+        self.vU1 = self.vlinearsolveoutput.copy()
+
+        self.blinearsolveinput = 2*self.b1 - self.bU1
+        self.vlinearsolveinput = 2*self.v1 - self.vU1
+
+        self.linearsolve()
+
+        self.bU2 = self.blinearsolveoutput.copy()
+        self.vU2 = self.vlinearsolveoutput.copy()
+
+        self.brhs1,self.vrhs1,mhc1 = self.hallrhs(self.bU2,self.vU2,returnmhc=True)
+
+        self.blinearsolveinput = self.b1 + (1-a)/a * (self.bU1 + self.bU2 - 2*self.b1) + self.dt * self.brhs1 + self.dt * self.bforcing
+        self.vlinearsolveinput = self.v1 + (1-a)/a * (self.vU1 + self.vU2 - 2*self.v1) + self.dt * self.vrhs1 + self.dt * self.vforcing
+
+        self.linearsolve()
+
+        self.bU3 = self.blinearsolveoutput.copy()
+        self.vU3 = self.vlinearsolveoutput.copy()
+
+        self.brhs2,self.vrhs2,mhc2 = self.hallrhs(self.bU3,self.vU3,returnmhc=True)
+
+        self.blinearsolveinput = b * self.bU1 + c * self.bU2 + (1/2 - b - c - a) * self.bU3
+        self.vlinearsolveinput = b * self.vU1 + c * self.vU2 + (1/2 - b - c - a) * self.vU3
+
+        self.blinearsolveoutput,self.vlinearsolveoutput = self.rhslinear(self.blinearsolveinput,self.vlinearsolveinput)
+
+        self.blinearsolveinput = self.b1 + self.dt/4 * (self.brhs1+self.brhs2) + self.dt * self.blinearsolveoutput + a * self.dt * self.bforcing/2
+        self.vlinearsolveinput = self.v1 + self.dt/4 * (self.vrhs1+self.vrhs2) + self.dt * self.vlinearsolveoutput + a * self.dt * self.vforcing/2
+
+        self.linearsolve()
+
+        self.bU4 = self.blinearsolveoutput.copy()
+        self.vU4 = self.vlinearsolveoutput.copy()
+
+        self.brhs3,self.vrhs3,mhc3 = self.hallrhs(self.bU4,self.vU4,returnmhc=True)
+
+        self.blinearsolveinput = self.bU2 + self.bU3 + 4 * self.bU4
+        self.vlinearsolveinput = self.vU2 + self.vU3 + 4 * self.vU4
+
+        self.blinearsolveoutput,self.vlinearsolveoutput = self.rhslinear(self.blinearsolveinput,self.vlinearsolveinput)
+
+        self.b1 += self.dt/6 * (self.blinearsolveoutput + self.brhs1 + self.brhs2 + 4 * self.brhs3)
+        self.v1 += self.dt/6 * (self.vlinearsolveoutput + self.vrhs1 + self.vrhs2 + 4 * self.vrhs3)
+        self.mhelcorr += self.dt/6 * (mhc1 + mhc2 + 4 * mhc3)
+
+        return(None)
+
 
 class DNA2MHD(TimeSteps):
     def __init__(self,nkx0,nky0,nkz0,kxmin,kymin,kzmin,nu,eta,
                  dt,iterations,lpath,linear=False,
                  initcond="hallwave",energystart=0.01,init_kolm=0,hmhdwave=[1,0,0,0],
                  forcetype="hallwave",forceamp=0.0,nforce=4,forcewave=[1,0,0,0],hyper=1,hallparam=1.0,vdv=1.0,
-                 solveprec=16,maxwallclock=86200,triplet=None,records=20,bittype=32,exactnueta=False):
+                 solveprec=16,maxwallclock=86200,triplet=None,records=20,bittype=32,exactnueta=False,conservative=False):
 
         # Define working real/complex data type
         if bittype == 32:
@@ -1100,19 +1185,27 @@ class DNA2MHD(TimeSteps):
         
         # Initial and forced normal modes: 0 whistler, 1 left cyclotron, 2 right whistler, 3 right cyclotron  
         self.hmhdwave = hmhdwave 
-        self.forcetype = forcetype
-        
+                
         self.forceamp = floattype(forceamp)
         self.nforce = nforce
         self.forcewave = forcewave
-        
+
+        if conservative:
+            exactnueta = 0
+            eta = 0.0
+            nu = 0.0
+            forcetype = "null"
+
+        self.forcetype = forcetype
         self.nu = floattype(nu) # Dissipation at largest scale
         self.eta = floattype(eta) # Magnetic Prandtl number
         
         # Three wavenumbers for resonant interaction in threewave simulation
         # Either positive whistlers with 9 wavenumbers (wave x3, wave2 x3, wave3 x3); or 12 with above mode types specified after wavenumbers
         self.triplet = triplet
+
         
+
         self.exactnueta = exactnueta 
 
         if energystart != None:
@@ -1153,6 +1246,7 @@ class DNA2MHD(TimeSteps):
             else:
                 self.etab = self.vnu / eta
 
+
         print("Dissipation Factors",self.vnu,self.etab)
 
         # Ratio of frequency to kz for ideal positive helicity cyclotron modes; the other frequency ratios can be determined from this
@@ -1174,7 +1268,7 @@ class DNA2MHD(TimeSteps):
         self.eig[:,:,:,2] = -wb/2 - cp.sqrt((wb/2)**2 - wc)
         self.eig[:,:,:,3] = wc/ self.eig[:,:,:,2]
 
-        self.eig *= -1j
+        self.eig *= -1j 
         
         # Padding array for dealiasing
          
@@ -1199,6 +1293,7 @@ class DNA2MHD(TimeSteps):
         self.mhelcorr = cp.float32(0.0)
 
         self.record = records
+        
         self.irecord = self.iterations // records
         self.written = 0
         self.fieldsetup()
@@ -1240,6 +1335,8 @@ class DNA2MHD(TimeSteps):
             self.b1[:,1:,1:,1:] += self.pcurleig[:,1:,1:,1:] / cp.sqrt(self.alphaleftwhist[None,1:,1:,1:]**2.0 + 1) * phase * self.hmhdwave[3]
             self.v1[:,1:,1:,1:] += self.pcurleig[:,1:,1:,1:] * self.alphaleftwhist[None,1:,1:,1:] \
                 / cp.sqrt(self.alphaleftwhist[None,1:,1:,1:]**2.0 + 1) * phase * self.hmhdwave[3]
+            
+
             
         self.b1[:,1:,1:,1:] *= self.padding[None,1:,1:,1:] * self.kmags[None,1:,1:,1:]**(-self.init_kolm)
         self.v1[:,1:,1:,1:] *= self.padding[None,1:,1:,1:] * self.kmags[None,1:,1:,1:]**(-self.init_kolm)
@@ -1302,7 +1399,7 @@ class DNA2MHD(TimeSteps):
 
             # Forcing power estimate from steady state derivatives of magnetic and velocity fields at forcing wavenumber 
             kforcing = max(cp.linalg.norm(self.triplet[0:3]),cp.linalg.norm(self.triplet[3:6]),cp.linalg.norm(self.triplet[6:9]))
-            f = cp.sqrt((self.vnu + self.etab)*self.energystart * kforcing**(2*self.hyper) + 1/4 * kforcing**2 +(1+3/2 *kforcing**2)*self.energystart**2)
+            f = cp.sqrt((self.vnu + self.etab)*self.energystart * kforcing**(2*self.hyper) + 1/4 * kforcing**2 +(1+3/2 *kforcing**2)*self.energystart**2)/100
             print("Forcing Strength ", f)
             self.bforcing = self.b1.copy() * f / cp.sqrt(self.energystart)
             self.vforcing = self.v1.copy() * f / cp.sqrt(self.energystart)
@@ -1325,6 +1422,7 @@ class DNA2MHD(TimeSteps):
                 dtcpu = f["dt"][0]
                 itimecpu = f["itime"][written]
                 mhc = f["enval"][written,-1]
+                irecordcpu = f["itime"][1]-f["itime"][0]
 
             # Send to GPU storage
 
@@ -1333,6 +1431,7 @@ class DNA2MHD(TimeSteps):
             self.v1 = cp.asarray(v1cpu)
             self.time = cp.asarray(timecpu)
             self.itime = cp.asarray(itimecpu)
+            self.irecord = irecordcpu
             self.itime_start = cp.copy(self.itime)
             self.dt = cp.asarray(dtcpu)
             self.mhelcorr = cp.asarray(mhc)

@@ -2,7 +2,6 @@
 Script to order one or more three wave interaction simulations from submitruns.py
 """
 
-
 from dna2mhd import DNA2MHD
 import numpy as np
 import os

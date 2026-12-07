@@ -2,7 +2,6 @@
 Script to order one or more three wave interaction simulations from submitruns.py
 """
 
-
 from dna2mhd import DNA2MHD
 import numpy as np
 import os
@@ -11,13 +10,17 @@ import h5py
 
 start = np.int32(sys.argv[1])
 
-N = 256
+N = 128
 nkx0 = N
 nky0 = N
 nkz0 = N//2
 
+#runnames = ["vdvhalloff","vdvoffhallon","mhd","hmhdp1","hmhdp10","hmhdp01"]
+#lpath = "/pscratch/sd/e/echansen/threewaves061726/"+runnames[start]+str(N)+"/"
+
 runnames = ["vdvhalloff","vdvoffhallon","mhd","hmhdp1","hmhdp10","hmhdp01"]
-lpath = "/pscratch/sd/e/echansen/threewaves061726/"+runnames[start]+str(N)+"/"
+
+lpath = "/pscratch/sd/e/echansen/5initcond77/"+runnames[start]+str(N)+"/"
 
 with h5py.File(lpath+"output.hdf5","r") as f:
 
@@ -32,7 +35,7 @@ with h5py.File(lpath+"output.hdf5","r") as f:
     kymin = f["ky"][1]
     kzmin = f["kz"][1]
 
-iterations = 100000
+iterations = 150000
 
 triplet = triplets.tolist()
 

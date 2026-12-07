@@ -15,9 +15,23 @@ from scipy.signal import find_peaks
 from scipy.fft import fft,fftfreq,fftshift,irfftn,rfftn
 import scipy.optimize as spo
 import matplotlib.animation as anim
-from matplotlib.ticker import ScalarFormatter,MultipleLocator,MaxNLocator,StrMethodFormatter,LogLocator,LogFormatterExponent,LinearLocator
+from matplotlib.ticker import ScalarFormatter,MultipleLocator,MaxNLocator,StrMethodFormatter,LogLocator,LogFormatterSciNotation,LinearLocator,NullFormatter
 from numpy import format_float_positional as ff
 import h5py
+
+specmin = 10**(-12.0)
+specmax = 10**(0.0)
+
+def format_log_axes(ax):
+    """Labels the x axis only at powers of 10, leaving minor ticks unlabeled."""
+    ax.xaxis.set_major_locator(LogLocator(base=10.0))
+    ax.xaxis.set_major_formatter(LogFormatterSciNotation(base=10.0))
+    ax.xaxis.set_minor_locator(LogLocator(base=10.0,subs=np.arange(2,10)))
+    ax.xaxis.set_minor_formatter(NullFormatter())
+    ax.yaxis.set_major_locator(LogLocator(base=10.0,subs=(1.0,),numticks=5))
+    ax.yaxis.set_major_formatter(LogFormatterSciNotation(base=10.0))
+    ax.yaxis.set_minor_locator(LogLocator(base=10.0,subs=np.arange(2,10)))
+    ax.yaxis.set_minor_formatter(NullFormatter())
 
 par={}       #Global Variable to hold parameters once read_parameters is called
 namelists={}
@@ -48,6 +62,49 @@ def read_checkpoint(lpath):
        b1 = f["magneticfields"][written,:,:,:,:]
        v1 = f["velocityfields"][written,:,:,:,:]
 
+       mhc = f["enval"][written,-1]
+
+       b1 = np.transpose(b1,(1,2,3,0))
+       v1 = np.transpose(v1,(1,2,3,0))
+       print(b1.dtype)
+       print(np.shape(b1))
+
+       x = np.shape(b1)
+       nkx0 = 2*x[0]//3
+       nky0 = 2*x[1]//3
+       nkz0 = 2*(x[2]-1)//3
+
+       times = f["time"][written-1:written+1]
+       if np.size(times) > 1:
+           time = times[-1]
+           dt = times[-1]-times[0]
+       else:
+           time = 0
+           dt = 0.1
+       itime = time//dt
+
+   return itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc
+
+def read_lastavg(lpath):
+
+   """Reads last 10 checkpoints of b1 and v1 and 
+   takes an average to smooth the energy spectrum"""
+
+   with h5py.File(lpath+"/output.hdf5","r") as f:
+
+       written = f["written"][0]
+
+       for i in range(0,10):
+            if i == 0:
+                b1 = f["magneticfields"][written,:,:,:,:]
+                v1 = f["velocityfields"][written,:,:,:,:]  
+            else: 
+                b1 += f["magneticfields"][written-i,:,:,:,:]
+                v1 += f["velocityfields"][written-i,:,:,:,:]
+
+       b1 *= 1/10
+       v1 *= 1/10
+       
        mhc = f["enval"][written,-1]
 
        b1 = np.transpose(b1,(1,2,3,0))
@@ -368,11 +425,11 @@ def plot_energy(lpath,xb=1,tmax=2000000,checkenergyonly=False):
     ax.legend()
     fig.suptitle("Kinetic and Magnetic Energies")
     plt.savefig(lpath+'/eplots/lossen',bbox_inches='tight')
-    plt.close()        
+    plt.close()
 
     return timeen,enval
 
-def numpy_enspec(lpath):
+def numpy_enspec(lpath,avg=True):
     # Save magnetic and kinetic energy spectrum data for future access
 
     if lpath[-1] == "/":
@@ -381,7 +438,10 @@ def numpy_enspec(lpath):
     if not os.path.exists(lpath + '/eplots/'):
         os.mkdir(lpath + '/eplots/')
 
-    itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_checkpoint(lpath)
+    if avg:
+        itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_lastavg(lpath)
+    else:
+        itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_checkpoint(lpath)
     if True: #not os.path.isfile(lpath+"/eplots/enspecs.npz"):
         
         ekb = np.sum(np.abs(b1)**2.0,3)
@@ -399,7 +459,7 @@ def numpy_enspec(lpath):
         print(np.shape(ekb),"Shape b")
     return(time,itime,ekb,ekv)
         
-def plot_enspec(lpath,zz=-1,version=3,show=False):
+def plot_enspec(lpath,zz=-1,version=3,show=False,avg=True):
     # Plot energy spectrum at checkpoint time
     kx,ky,kz = get_grids(lpath)
     Ky,Kx,Kz = np.meshgrid(ky,kx,kz)
@@ -416,19 +476,20 @@ def plot_enspec(lpath,zz=-1,version=3,show=False):
     if not os.path.exists(lpath + '/eplots/'):
         os.mkdir(lpath + '/eplots/')        
 
-    time,itime,ekb,ekv = numpy_enspec(lpath)
+    time,itime,ekb,ekv = numpy_enspec(lpath,avg=avg)
 
-    ekb = ekb[1:,1:,1:]
-    ekv = ekv[1:,1:,1:]
-    kmag = kmag[1:,1:,1:]
+    ekb = ekb
+    ekv = ekv
+    kmag = kmag
     print(np.shape(kmag))
     xmax = 2 * np.amax(kmag)
         
     def enspec_format(fig,ax,prefix1,prefix2,xmin = 0.1,xmax = 10,ymin=10**(-6),ymax=10):
-        ax.set_ylim(ymin/2,ymax*2)
-        ax.set_xlim(xmin/2,xmax*2)
+        ax.set_xlim(0.05,10)
+        ax.set_ylim(specmin,specmax)
         ax.set_xscale("log")
         ax.set_yscale("log")
+        format_log_axes(ax)
         if zz == -1:
             fig.suptitle(prefix1+" Energy Spectrum "+ff(time,2)+"($\omega_c^{-1}$)")
             ax.set_ylabel(prefix2+" Energy Spectrum",size="large")
@@ -465,27 +526,28 @@ def plot_enspec(lpath,zz=-1,version=3,show=False):
     
     # Obtain needed phase information to correct initial spectrum
     
+    start = 10
     fig,ax = plt.subplots(1)
-    ax.plot(x[a[::101]],yb[a[::101]],"ks",markersize=1)
+    ax.plot(x[a[start::21]],yb[a[start::21]],"ks",markersize=1)
     fig,ax = enspec_format(fig,ax,"Magnetic 3D","Magnetic",xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax)
     fig.savefig(lpath+'/eplots/benspec'+str(zz+1)+'.png',bbox_inches='tight')
     plt.close()
     
     fig,ax = plt.subplots(1)
-    ax.plot(x[a[::101]],yv[a[::101]],"ks",markersize=1)
+    ax.plot(x[a[start::21]],yv[a[start::21]],"ks",markersize=1)
     fig,ax = enspec_format(fig,ax,"Kinetic 3D","Kinetic",xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax)
     fig.savefig(lpath+'/eplots/venspec'+str(zz+1)+'.png',bbox_inches='tight')
     plt.close()    
     
     fig,ax = plt.subplots(1)
-    ax.plot(x[a[::101]],yt[a[::101]],"ks",markersize=1)
+    ax.plot(x[a[start::21]],yt[a[start::21]],"ks",markersize=1)
     fig,ax = enspec_format(fig,ax,"3D","",xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax)
     fig.savefig(lpath+'/eplots/enspec'+str(zz+1)+'.png',bbox_inches='tight')
     plt.close()
     
     fig,ax = plt.subplots(1)
     kperps,ekti = integrated_spectrum_1d(ek,lpath,v=version)
-    ax.plot(kperps,ekti,"ks",markersize=1,label="Total")
+    ax.plot(kperps,ekti,color="black",linestyle="-",label="Total")
     #kperps,ekbi = integrated_spectrum_1d(ekb,lpath,v=version)
     #ax.plot(kperps,ekbi,"b",label="Magnetic")
     #kperps,ekvi = integrated_spectrum_1d(ekv,lpath,v=version)
@@ -493,22 +555,15 @@ def plot_enspec(lpath,zz=-1,version=3,show=False):
     fig.suptitle("Integrated Total Energy Spectra")
     plt.tight_layout()
     ax.set_ylabel("Total Energy Spectra",size="large")
-
-    ymax = 10**1.0
-    ymin = 10**(-16.0)
     
-    ax.set_xlim(xmin/2,2*xmax)
-    ax.set_ylim(ymin/2,2*ymax)
-    ax.yaxis.set_major_locator(LogLocator())
-    ax.yaxis.set_minor_locator(LogLocator(subs=[2,3,4,5,6,7,8,9]))
-    form = LogFormatterExponent(minor_thresholds="all")
-    form2 = LogFormatterExponent(minor_thresholds="auto")
-    ax.yaxis.set_major_formatter(form)
-    ax.yaxis.set_minor_formatter(form2)
+    # ax.set_xlim(xmin/2,2*xmax)
+    ax.set_xlim(0.05,10)
+    ax.set_ylim(specmin,specmax)
             
     ax.set_xlabel("$k_{\perp} (d_i^{-1})$",size="large")
     ax.set_yscale("log")
     ax.set_xscale("log")
+    format_log_axes(ax)
     fig.savefig(lpath+'/eplots/t1denspec'+str(version)+'.png',bbox_inches="tight")
     if show == True:
         plt.show()
@@ -516,33 +571,6 @@ def plot_enspec(lpath,zz=-1,version=3,show=False):
         plt.close()
 
     return(time,ek)
-
-#if __name__ == '__main__':
-#    #count = mp.cpu_count()
-#    #start = 1
-#    #stop = start+count
-#    params = [(12,0.05), (15,0.20), (15,0.50), (5,0.00), (6, 0.00), (6,0.01), (6,0.05), (6,0.10), (6,0.50), (7,0.00), (7,0.01), (7,0.05), (7,0.50), (8,0.00), (8,0.01), (8,0.10), (8,0.50), (9,0.00), (9,0.01), (9,0.20), (9,0.50)]
-#    count = len(params)
-#    print('params = ', params)
-#    print('count = %d'%count)
-#    p = mp.Pool(count)
-#    p.starmap(saveg,params)
-#    #scores = p.map(gbmerror, range(start, stop))
-#    #scores = np.array(scores)
-#    #np.save('scores', scores)
-#    p.close()
-#    p.join()
-#    print('all done')
-
-
-#iif __name__ == '__main__':
-#    omt = int(sys.argv[1])
-#    nu = float(sys.argv[2])
-#    style = str(sys.argv[3])
-#    print(omt,nu, style)
-#    print(type(omt), type(nu))
-#    saveg(omt,nu,style)
-#
 
 def analytical_omega(lpath,ix,iy,iz):
 
@@ -564,26 +592,6 @@ def analytical_omega(lpath,ix,iy,iz):
     #wm = kz[iz]*(-np.sqrt(kx[ix]**2+ky[iy]**2+kz[iz]**2)/2 - np.sqrt(1+ (kx[ix]**2+ky[iy]**2+kz[iz]**2)/4))
     return wp,wm
 
-def enheldev(lpath,local=0):
-    te,e = plot_energy(lpath)
-    dt = te[-1]-te[0]
-    de = e[:,0]-e[0,0]
-    dmh = (e[:,1]-e[0,1]) + (e[:,-1] - e[0,-1])
-    dch = (e[:,2]-e[0,2]) + (e[:,-1] - e[0,-1])
-
-    print(dt)
-
-    # print(de[0])                                                                                                                                                                                                    
-    # print(de[1]+de[-3])                                                                                                                                                                                             
-    # print(de[4]+de[-3])                                                                                                                                                                                             
-    if local > 0:
-        dei = np.max(np.abs(de[local:]-de[:-local]))
-        dmhi = np.max(np.abs(dmh[local:]-dmh[:-local]))
-        dchi = np.max(np.abs(dch[local:]-dch[:-local]))
-        return(dei,dmhi,dchi)
-    else:
-        return np.max(np.abs(de)),np.max(np.abs(dmh)),np.max(np.abs(dch))
-
 def convert_spec_to_real(lpath,spectra):
     """Performs IFFTs needed to get real space values on one time b or mode"""
 
@@ -598,21 +606,23 @@ def integrated_spectrum_1d(spec,lpath,v=3):
     kygrid,kxgrid = np.meshgrid(ky[1:],kx[1:])
     kpgrid = np.sqrt(kxgrid**2 + kygrid**2)
     kps = kpgrid.flatten()
-    kperps = np.unique(kps)
+    kperps = np.sort(np.unique(kps))
+    kmin = kperps[0]
+    kmax = kperps[-1]
 
-    if v == 3: 
+    if v == 3:
         specperp = np.sum(spec,axis=2)
         a = np.argsort(kps)
         kps_sorted = kps[a]
         spiral = specperp.flatten()[a]
 
         averages = []
-        N = int(np.amax(kperps)//(3*kx[1]))
-        kperps = np.linspace(0,np.amax(kperps),num=N)
+        kperps = np.logspace(np.log10(kmin),np.log10(kmax),num=20)
+        dring = kperps[1]-kperps[0]
 
-        for i in range(0,N-1):
-            test = np.nonzero((kps_sorted >= kperps[i])*(kps_sorted < kperps[i+1]))
-            averages.append(np.average(spiral[test]) * 2 * np.pi * kperps[i+1])
+        for i in range(0,19):
+            test = (kps_sorted >= kperps[i])*(kps_sorted < kperps[i+1])
+            averages.append(np.average(2*np.pi * kps_sorted[test] * spiral[test]))
             print("Ring i # Elements: ",np.count_nonzero((kps_sorted >= kperps[i])*(kps_sorted < kperps[i+1])))
 
         spec1d = np.array(averages)
@@ -626,7 +636,7 @@ def integrated_spectrum_1d(spec,lpath,v=3):
 def nlparam(lpath):
 
     kx,ky,kz = get_grids(lpath)
-    t,itime,ekbf,ekvf = numpy_enspec(lpath)
+    t,itime,ekbf,ekvf = numpy_enspec(lpath,avg=True)
 
     ekbf = ekbf[1:,1:,1:]
     ekvf = ekvf[1:,1:,1:]
@@ -660,14 +670,45 @@ def nlparam(lpath):
 
     return(kperps,xi_cyclo,xi_mhd,xi_whist)
 
-def modes_from_check(lpath):
+def get_pceig(lpath):
+
+    kx,ky,kz = get_grids(lpath)
+    
+    Nx = np.size(kx)
+    Ny = np.size(ky)
+    Nz = np.size(kz)
+
+    Ky,Kx,Kz = np.meshgrid(ky,kx,kz)
+    kmags = np.sqrt(Kx**2 + Ky**2 + Kz**2)
+
+    Kvec = np.zeros([Nx,Ny,Nz,3],dtype="complex128")
+    Zvec = np.zeros([Nx,Ny,Nz,3],dtype="complex128")
+    Kvec[:,:,:,0] = Kx
+    Kvec[:,:,:,1] = Ky
+    Kvec[:,:,:,2] = Kz
+    Zvec[:,:,:,2] = 1
+
+    pceig = np.cross(Kvec,Zvec,axis=-1)
+    pceig += 1/kmags[:,:,:,None] * 1.0j * np.cross(Kvec,pceig,axis=-1)
+
+    pceig = pceig / (np.sqrt(2) * np.sqrt(Kx[:,:,:,None]**2 + Ky[:,:,:,None]**2))
+    pceig[0,0,0,:] = 0
+    pceig[0,0,:,:] = np.array([-1j,1,0],dtype="complex128")[None,:]/np.sqrt(2)
+
+    return(pceig)
+
+def modes_from_check(lpath,avg=True):
     """Post Process b and v into Normal Modes"""
 
 
     if lpath[-1] == "/":
         lpath = lpath[:-1]
 
-    itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_checkpoint(lpath)
+    if avg:
+        itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_lastavg(lpath)
+    else:
+        itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_checkpoint(lpath)
+
     ctype = b1.dtype
     if False:      #if os.path.isfile(lpath+"/modes"+str(itime)+".npz"):
         data = np.load(lpath+"/modes"+str(itime)+".npz")
@@ -683,9 +724,6 @@ def modes_from_check(lpath):
         Nx = np.size(kx)
         Ny = np.size(ky)
         Nz = np.size(kz)
-        
-        Ky,Kx,Kz = np.meshgrid(ky,kx,kz)
-        kmags = np.sqrt(Kx**2 + Ky**2 + Kz**2)
 
         try:
             with h5py.File(lpath+"/output.hdf5","r") as f:
@@ -693,6 +731,9 @@ def modes_from_check(lpath):
         except:
             hall = 1
         
+        Ky,Kx,Kz = np.meshgrid(ky,kx,kz)
+        kmags = np.sqrt(Kx**2 + Ky**2 + Kz**2)
+
         alpha_lw = -(hall*kmags)/2 - np.sqrt(1+(hall*kmags)**2 /4)
         alpha_lc = -1/alpha_lw
     
@@ -712,7 +753,8 @@ def modes_from_check(lpath):
         #            pceig[i,j,k,:] = np.cross(Kvec[i,j,k,:],Zvec[i,j,k,:])+1/kmags[i,j,k] * 1.0j * np.cross(Kvec[i,j,k,:],np.cross(Kvec[i,j,k,:],Zvec[i,j,k,:]))
 
         pceig = pceig / (np.sqrt(2) * np.sqrt(Kx[:,:,:,None]**2 + Ky[:,:,:,None]**2))
-        pceig[0,0,:,:] = 0
+        pceig[0,0,0,:] = 0
+        pceig[0,0,:,:] = np.array([-1j,1,0],dtype="complex128")[None,:]/np.sqrt(2)
 
         lwk = np.zeros([Nx,Ny,Nz],dtype=ctype)
         lck = np.zeros([Nx,Ny,Nz],dtype=ctype)
@@ -736,11 +778,11 @@ def modes_from_check(lpath):
 
     return(time,itime,lwk,lck,rwk,rck)
 
-def mode_break(lpath,show=False,tmax=200000):
+def mode_break(lpath,show=False,tmax=200000,avg=True):
 
     kx,ky,kz = get_grids(lpath)
 
-    time,itime,lwk,lck,rwk,rck = modes_from_check(lpath)
+    time,itime,lwk,lck,rwk,rck = modes_from_check(lpath,avg=avg)
 
     print("Initial Whistler",np.sum(np.abs(lwk)**2))
 
@@ -791,25 +833,25 @@ def mode_break(lpath,show=False,tmax=200000):
     ax.plot(kperps,spec1df3,fmts[2],label=labels[2])
     ax.plot(kperps,spec1df4,fmts[3],label=labels[3])
 
-    try:
-        with h5py.File(lpath+"/output.hdf5","r") as f:
-            triplet = f["threewaves"][:]
+    # try:
+    #     with h5py.File(lpath+"/output.hdf5","r") as f:
+    #         triplet = f["threewaves"][:]
 
-        for i in range(3):
-            kxi = triplet[3*i]
-            kyi = triplet[3*i+1]
-            kzi = triplet[3*i+2]
-            ki = np.sqrt(kxi**2 + kyi**2)
-            kpind = np.argwhere(kperps < ki)[-1]
-            if i == 1:
-                ax.plot(kperps[kpind],spec1df1[kpind],marker="x",color=fmts[0][0],label="Three Wave")
-            else:
-                ax.plot(kperps[kpind],spec1df1[kpind],marker="x",color=fmts[0][0])
-            ax.plot(kperps[kpind],spec1df2[kpind],marker="x",color=fmts[1][0])
-            ax.plot(kperps[kpind],spec1df3[kpind],marker="x",color=fmts[2][0])
-            ax.plot(kperps[kpind],spec1df4[kpind],marker="x",color=fmts[3][0])
-    except:
-        print(None)
+    #     for i in range(3):
+    #         kxi = triplet[3*i]
+    #         kyi = triplet[3*i+1]
+    #         kzi = triplet[3*i+2]
+    #         ki = np.sqrt(kxi**2 + kyi**2)
+    #         kpind = np.argwhere(kperps < ki)[-1]
+    #         if i == 1:
+    #             ax.plot(kperps[kpind],spec1df1[kpind],marker="x",color=fmts[0][0],label="Three Wave",markersize=5)
+    #         else:
+    #             ax.plot(kperps[kpind],spec1df1[kpind],marker="x",color=fmts[0][0],markersize=5)
+    #         ax.plot(kperps[kpind],spec1df2[kpind],marker="x",color=fmts[1][0],markersize=5)
+    #         ax.plot(kperps[kpind],spec1df3[kpind],marker="x",color=fmts[2][0],markersize=5)
+    #         ax.plot(kperps[kpind],spec1df4[kpind],marker="x",color=fmts[3][0],markersize=5)
+    # except:
+    #     print(None)
 
 
     m = min(np.amin(spec1df1[np.nonzero(spec1df1)]),np.amin(spec1df2[np.nonzero(spec1df2)]),
@@ -821,7 +863,9 @@ def mode_break(lpath,show=False,tmax=200000):
     ax.set_xlabel("$k_\perp$ ($d_i^{-1}$)",size="large")
     ax.set_yscale("log")
     ax.set_xscale("log")
-    ax.set_ylim(max(m/10,10**(-16)),M*10)
+    ax.set_xlim(0.05,10)
+    ax.set_ylim(specmin,specmax)
+    format_log_axes(ax)
     ax.legend()
     fig.suptitle("Mode Energy Spectra at t = %.2f $(\omega_c^{-1})$ " % (time))
     fig.savefig(lpath+"/eplots/modespec.png",bbox_inches="tight")
@@ -851,7 +895,7 @@ def enheldev(lpath,local=0):
     else:
         return np.max(np.abs(de)),np.max(np.abs(dmh)),np.max(np.abs(dch))
 
-def structurefunction(lpath,tmax=2*10**10):
+def structurefunction(lpath,tmax=2*10**10,avg=True):
 
     kx,ky,kz = get_grids(lpath)
 
@@ -863,7 +907,7 @@ def structurefunction(lpath,tmax=2*10**10):
         bk = np.load(lpath+'/b_fin.npy')
         vk = np.load(lpath+'v_fin.npy')"""
 
-    time,itime,lwk,lck,rwk,rck = modes_from_check(lpath)
+    time,itime,lwk,lck,rwk,rck = modes_from_check(lpath,avg=avg)
     
     labels = ['+ Helicity Whistler','+ Helicity Cyclotron','- Helicity Whistler','- Helicity Cyclotron']
     pmsymbols = ["++","+-","-+","--"]
@@ -1015,11 +1059,11 @@ def structurefunction(lpath,tmax=2*10**10):
 
     return(0)
         
-def mode_nlparam(lpath,tt,dim,show=False,tmax=200000):
+def mode_nlparam(lpath,tt,dim,show=False,tmax=200000,avg=True):
 
     kx,ky,kz = get_grids(lpath)
 
-    t,lwk,lck,rwk,rck = modes_from_check(lpath)
+    t,lwk,lck,rwk,rck = modes_from_check(lpath,avg=avg)
 
     kyy,kxx,kzz = np.meshgrid(ky[1:],kx[1:],kz[1:])
     kmags = np.sqrt(kxx**2 +kyy**2 + kzz**2)
@@ -1115,7 +1159,9 @@ def threewaveenergy(lpath):
     plt.figure()
     for i in range(3):
         mt = modetypes[ii[i]]
-        plt.plot(time,threewaveenergies[:,4*ii[i]+mt]/(4*np.pi**3.0),color=colors[i],label=(ff(kxs[ii[i]],4),ff(kys[ii[i]],4),ff(kzs[ii[i]],4)))
+        label = ff(kxs[ii[i]],4)+","+ff(kys[ii[i]],4)+","+ff(kzs[ii[i]],4)
+        plt.plot(time,threewaveenergies[:,4*ii[i]+mt]/(4*np.pi**3.0),color=colors[i], 
+                 label="("+label+")")
     plt.xlabel("Time ($\omega_c^{-1}$)")
     plt.ylabel("Wave Energy / Guide Field Energy")
     plt.ylim(10**(-7),10**1)
@@ -1146,10 +1192,13 @@ def threewaveenergy(lpath):
 
     return(time,threewaveenergies)
     
-def nonlinearities(lpath):
+def nonlinearities(lpath,avg=True):
 
     kx,ky,kz = get_grids(lpath)
-    itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_checkpoint(lpath)
+    if avg:
+        itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_lastavg(lpath)
+    else:
+        itime,dt,nkx0,nky0,nkz0,time,b1,v1,mhc = read_checkpoint(lpath)
     b1[0,0,0,:] = 0.0
 
     print(np.shape(kx))
@@ -1159,6 +1208,8 @@ def nonlinearities(lpath):
 
     with h5py.File(lpath+"/output.hdf5","r") as f:
         hall = f["hall"][0]
+
+    pceig = get_pceig(lpath)
     
     if True:
 
@@ -1211,6 +1262,10 @@ def nonlinearities(lpath):
         bout[:,:,:,0] += 1j * ky[None,:,None] * dum2
         bout[:,:,:,1] += -1j * kx[:,None,None] * dum2
 
+        # Project onto helical vectors
+        vxb_left = np.abs(np.sum(np.conj(pceig)*bout*mask[:,:,:,None],axis=-1))
+        vxb_right = np.abs(np.sum(pceig*bout*mask[:,:,:,None],axis=-1))
+
         vxb = np.sqrt(np.sum(np.abs(bout)**2.0,axis=-1))
 
         bout = np.zeros_like(b1)
@@ -1229,7 +1284,8 @@ def nonlinearities(lpath):
         bout[:,:,:,0] += 1j * ky[None,:,None] * dum2
         bout[:,:,:,1] += -1j * kx[:,None,None] * dum2
 
-        hallfx = np.sqrt(np.sum(np.abs(bout)**2.0,axis=-1))
+        hallfx_left = np.abs(np.sum(np.conj(pceig)*bout*mask[:,:,:,None],axis=-1))
+        hallfx_right = np.abs(np.sum(pceig*bout*mask[:,:,:,None],axis=-1))
 
         bout = np.zeros_like(b1)
         dum = vy * curlvz - vz * curlvy
@@ -1240,8 +1296,9 @@ def nonlinearities(lpath):
 
         dum = vx * curlvy - vy * curlvx
         bout[:,:,:,2] = rfftn(dum) * N
-        
-        vdv = np.sqrt(np.sum(np.abs(bout)**2.0,axis=-1))
+
+        vdv_left = np.abs(np.sum(np.conj(pceig)*bout*mask[:,:,:,None],axis=-1))
+        vdv_right = np.abs(np.sum(pceig*bout*mask[:,:,:,None],axis=-1))
 
         bout = np.zeros_like(b1)
         dum = curlby * bz - curlbz * by
@@ -1252,30 +1309,30 @@ def nonlinearities(lpath):
         
         dum = curlbx * by - curlby * bx
         bout[:,:,:,2] = rfftn(dum) * N
-        
-        jxb = np.sqrt(np.sum(np.abs(bout)**2.0,axis=-1))
 
-        vxb *= mask
-        hallfx *= mask
-        vdv *= mask
-        jxb *= mask
-        
-        np.savez(lpath+"/nonlinearity.npz",vxb=vxb,hallfx=hallfx,vdv=vdv,jxb=jxb)
+        jxb_left = np.abs(np.sum(np.conj(pceig)*bout*mask[:,:,:,None],axis=-1))
+        jxb_right = np.abs(np.sum(pceig*bout*mask[:,:,:,None],axis=-1))
+
+        np.savez(lpath+"/nonlinearity.npz",vxb_left=vxb_left,vxb_right=vxb_right,hallfx_left=hallfx_left,hallfx_right=hallfx_right,vdv_left=vdv_left,vdv_right=vdv_right,jxb_left=jxb_left,jxb_right=jxb_right)
 
     else:
 
         data = np.load(lpath+"/nonlinearity.npz")
 
-        vxb = data["vxb"]
-        hallfx = data["hallfx"]
-        vdv = data["vdv"]
-        jxb = data["jxb"]
+        vxb_left = data["vxb_left"]
+        hallfx_left = data["hallfx_left"]
+        vdv_left = data["vdv_left"]
+        jxb_left = data["jxb_left"]
+        vxb_right = data["vxb_right"]
+        hallfx_right = data["hallfx_right"]
+        vdv_right = data["vdv_right"]
+        jxb_right = data["jxb_right"]
 
     fig,ax = plt.subplots(1)
-    kperps,vxb1 = integrated_spectrum_1d(vxb,lpath,v=3)
-    kperps,hallfx1 = integrated_spectrum_1d(hallfx,lpath,v=3)
-    kperps,vdv1 = integrated_spectrum_1d(vdv,lpath,v=3)
-    kperps,jxb1 = integrated_spectrum_1d(jxb,lpath,v=3)
+    kperps,vxb1 = integrated_spectrum_1d(vxb_left,lpath,v=3)
+    kperps,hallfx1 = integrated_spectrum_1d(hallfx_left,lpath,v=3)
+    kperps,vdv1 = integrated_spectrum_1d(vdv_left,lpath,v=3)
+    kperps,jxb1 = integrated_spectrum_1d(jxb_left,lpath,v=3)
 
     ax.plot(kperps,vxb1,"b:",label="Curl v x B")
     ax.plot(kperps,hallfx1,"b--",label="Hall Term")
@@ -1283,12 +1340,38 @@ def nonlinearities(lpath):
     ax.plot(kperps,jxb1,"r--",label="J x B")
     ax.set_yscale("log")
     ax.set_xscale("log")
+    ax.set_xlim(0.05,10)
+    ax.set_ylim(specmin,specmax)
+    format_log_axes(ax)
     ax.set_xlabel("$k_\perp (d_i^{-1})$",size="large")
     ax.set_ylabel("Nonlinearity Amplitude",size="large")
     ax.legend()
-    
-    fig.suptitle("Relative Strength of Hall MHD Nonlinearities with k")
-    fig.savefig(lpath+"/nlstrength",bbox_inches="tight")
+
+    fig.suptitle("Relative Strength of Hall MHD Left-Handed Nonlinearities")
+    fig.savefig(lpath+"/eplots/nlstrengthleft",bbox_inches="tight")
+    plt.close()
+
+    fig,ax = plt.subplots(1)
+    kperps,vxb2 = integrated_spectrum_1d(vxb_right,lpath,v=3)
+    kperps,hallfx2 = integrated_spectrum_1d(hallfx_right,lpath,v=3)
+    kperps,vdv2 = integrated_spectrum_1d(vdv_right,lpath,v=3)
+    kperps,jxb2 = integrated_spectrum_1d(jxb_right,lpath,v=3)
+
+    ax.plot(kperps,vxb2,"b:",label="Curl v x B")
+    ax.plot(kperps,hallfx2,"b--",label="Hall Term")
+    ax.plot(kperps,vdv2,"r:",label="v x Curl v")
+    ax.plot(kperps,jxb2,"r--",label="J x B")
+    ax.set_yscale("log")
+    ax.set_xscale("log")
+    ax.set_xlim(0.05,10)
+    ax.set_ylim(specmin,specmax)
+    format_log_axes(ax)
+    ax.set_xlabel("$k_\perp (d_i^{-1})$",size="large")
+    ax.set_ylabel("Nonlinearity Amplitude",size="large")
+    ax.legend()
+
+    fig.suptitle("Relative Strength of Hall MHD Right-Handed Nonlinearities")
+    fig.savefig(lpath+"/eplots/nlstrengthright",bbox_inches="tight")
     plt.close()
 
     return(None)
